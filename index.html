@@ -28,7 +28,7 @@
 <div id="bar"><span id="state">en espera</span><span id="time"></span></div>
 <button id="bigplay">▶ Reproducir</button>
 <script src="hls.min.js"></script>
-<script src="mqtt.min.js"></script>
+<script src="nbx-mqtt.js"></script>
 <script src="config.js"></script>
 <script>
 (function () {
@@ -57,7 +57,7 @@
       duration: isFinite(video.duration) ? video.duration : 0,
       at: Date.now()
     });
-    client.publish(EV, payload, { qos: 0, retain: true });
+    client.publish(EV, payload, { retain: true });
   }
   function fmt(s) {
     if (!isFinite(s)) return '--:--';
@@ -179,37 +179,37 @@
   function connectMqtt() {
     connEl.textContent = 'conectando...';
     var url = brokers[brokerIdx % brokers.length];
-    var self = mqtt.connect(url, {
+    var self = NbxMqtt.connect(url, {
       clientId: 'nbx-tv-' + Math.random().toString(16).slice(2, 10),
-      keepalive: 30,
-      clean: true,
-      reconnectPeriod: 4000,
-      connectTimeout: 8000,
-      will: { topic: EV, payload: JSON.stringify({ event: 'offline', at: Date.now() }), qos: 0, retain: true }
+      will: { topic: EV, payload: JSON.stringify({ event: 'offline', at: Date.now() }), retain: true }
     });
     client = self;
     var opened = false;
     var sw = setTimeout(function () {
-      if (!opened && client === self) { try { self.end(true); } catch (e) {} brokerIdx++; connectMqtt(); }
+      if (!opened && client === self) { try { self.end(); } catch (e) {} brokerIdx++; connectMqtt(); }
     }, 10000);
-    self.on('connect', function () {
+    self.onConnect = function () {
       if (client !== self) return;
       opened = true;
       clearTimeout(sw);
       connEl.textContent = 'conectado';
-      self.subscribe(CMD, { qos: 0 });
-      self.publish(EV, JSON.stringify({ event: 'online', detail: url, at: Date.now(), ua: navigator.userAgent }), { qos: 0, retain: true });
-    });
-    self.on('message', function (topic, payload) {
+      self.subscribe(CMD);
+      self.publish(EV, JSON.stringify({ event: 'online', detail: url, at: Date.now(), ua: navigator.userAgent }), { retain: true });
+    };
+    self.onMessage = function (topic, payload) {
       if (client !== self || topic !== CMD) return;
       var d;
-      try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      try { d = JSON.parse(payload); } catch (e) { return; }
       handle(d);
-    });
-    self.on('close', function () { if (client === self) connEl.textContent = opened ? 'reconectando...' : 'conectando...'; });
-    self.on('error', function () {});
-  }
-  connectMqtt();
+    };
+    self.onClose = function () {
+      if (client !== self) return;
+      if (!opened) brokerIdx++;
+      connEl.textContent = opened ? 'reconectando...' : 'conectando...';
+      setTimeout(function () { if (client === self) connectMqtt(); }, opened ? 4000 : 1500);
+    };
+    self.onError = function () {};
+  }  connectMqtt();
 })();
 </script>
 </body>

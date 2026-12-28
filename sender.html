@@ -32,7 +32,7 @@
 </div>
 <div id="msg"></div>
 <div class="note">En la TV tiene que estar abierta la app <b>NoblexCast Cloud</b> (queda en la lista de apps). No hace falta PC ni nada mas prendido.</div>
-<script src="mqtt.min.js"></script>
+<script src="nbx-mqtt.js"></script>
 <script src="config.js"></script>
 <script>
 (function () {
@@ -88,40 +88,38 @@
 
   function connectMqtt() {
     var url = brokers[brokerIdx % brokers.length];
-    var self = mqtt.connect(url, {
-      clientId: 'nbx-snd-' + Math.random().toString(16).slice(2, 10),
-      keepalive: 30,
-      clean: true,
-      reconnectPeriod: 4000,
-      connectTimeout: 8000
-    });
+    var self = NbxMqtt.connect(url, { clientId: 'nbx-snd-' + Math.random().toString(16).slice(2, 10) });
     client = self;
     var opened = false;
     var sw = setTimeout(function () {
-      if (!opened && client === self) { try { self.end(true); } catch (e) {} brokerIdx++; connectMqtt(); }
+      if (!opened && client === self) { try { self.end(); } catch (e) {} brokerIdx++; connectMqtt(); }
     }, 10000);
-    self.on('connect', function () {
+    self.onConnect = function () {
       if (client !== self) return;
       opened = true;
       clearTimeout(sw);
-      self.subscribe(EV, { qos: 0 });
+      self.subscribe(EV);
       render();
-    });
-    self.on('message', function (topic, payload) {
+    };
+    self.onMessage = function (topic, payload) {
       if (client !== self || topic !== EV) return;
       var d;
-      try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      try { d = JSON.parse(payload); } catch (e) { return; }
       lastEv = d;
       lastAt = new Date();
       render();
-    });
-    self.on('close', function () { if (client === self) $('st').textContent = opened ? 'reconectando...' : 'conectando al relay...'; });
-    self.on('error', function () {});
+    };
+    self.onClose = function () {
+      if (client !== self) return;
+      if (!opened) brokerIdx++;
+      $('st').textContent = opened ? 'reconectando...' : 'conectando al relay...';
+      setTimeout(function () { if (client === self) connectMqtt(); }, opened ? 4000 : 1500);
+    };
+    self.onError = function () {};
   }
-
   function pub(obj) {
     if (!client || !client.connected) { say('Todavia conectando al relay, reintenta en un segundo'); return; }
-    client.publish(CMD, JSON.stringify(obj), { qos: 0 });
+    client.publish(CMD, JSON.stringify(obj));
   }
 
   $('cast').onclick = function () {
