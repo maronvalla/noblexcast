@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoblexCast - enviar</title>
+<style>
+  body { margin: 0; padding: 18px; background: #0b0f1a; color: #e6edf5; font-family: Arial, Helvetica, sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 12px 0; color: #7fd1ff; }
+  label { display: block; font-size: 13px; color: #8fa3b8; margin: 14px 0 4px 0; }
+  input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px; border-radius: 8px; border: 1px solid #365; background: #101826; color: #fff; }
+  button { width: 100%; margin-top: 10px; padding: 14px; font-size: 17px; border-radius: 10px; border: 0; background: #1f6feb; color: #fff; font-weight: bold; }
+  button.sec { background: #263445; }
+  .row { display: flex; gap: 8px; }
+  #msg { margin-top: 12px; font-size: 14px; color: #9fd; min-height: 20px; white-space: pre-wrap; }
+  #st { font-size: 13px; color: #8fa3b8; }
+  .note { font-size: 12px; color: #6c7f93; margin-top: 16px; }
+</style>
+</head>
+<body>
+<h1>NoblexCast</h1>
+<div id="st">consultando estado...</div>
+<label>Link del video (mp4, m3u8, webm...)</label>
+<input id="url" placeholder="https://.../video.m3u8" autocomplete="off">
+<label>Titulo (opcional)</label>
+<input id="title" placeholder="Pelicula" autocomplete="off">
+<button id="cast">Castear a la TV</button>
+<div class="row">
+  <button id="pause" class="sec">Pausa</button>
+  <button id="resume" class="sec">Reanudar</button>
+  <button id="stop" class="sec">Parar</button>
+</div>
+<div id="msg"></div>
+<div class="note">En la TV tiene que estar abierta la app <b>NoblexCast Cloud</b> (queda en la lista de apps). No hace falta PC ni nada mas prendido.</div>
+<script src="mqtt.min.js"></script>
+<script src="config.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var BASE = 'noblexcast/' + NBX.key;
+  var CMD = BASE + '/cmd';
+  var EV = BASE + '/ev';
+  var brokers = NBX.brokers;
+  var brokerIdx = 0;
+  var client = null;
+  var lastEv = null;
+  var lastAt = null;
+
+  function say(t) { $('msg').textContent = t; }
+  function fmtTime(s) {
+    if (!isFinite(s) || s <= 0) return '';
+    s = Math.floor(s);
+    var m = Math.floor(s / 60), r = s % 60;
+    return ' ' + m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function hms(d) {
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function render() {
+    if (!client || !client.connected) return;
+    if (!lastEv) { $('st').textContent = 'conectado al relay; esperando estado de la TV...'; return; }
+    var e = lastEv.event || '';
+    var t = '';
+    if (e === 'online') {
+      t = 'TV conectada y esperando link (app abierta a las ' + hms(lastAt) + ')';
+      if (lastEv.ua) t += ' · ' + lastEv.ua.slice(0, 40);
+    } else if (e === 'offline') {
+      t = 'TV desconectada (app cerrada o TV apagada)';
+    } else if (e === 'playing' || e === 'progress') {
+      t = 'TV reproduciendo' + fmtTime(lastEv.time) + (lastEv.duration ? ' / ' + Math.floor(lastEv.duration / 60) + ':' + ('0' + (Math.floor(lastEv.duration) % 60)).slice(-2) : '');
+    } else if (e === 'paused') {
+      t = 'TV en pausa' + fmtTime(lastEv.time);
+    } else if (e === 'ended') {
+      t = 'TV: termino la pelicula';
+    } else if (e === 'load') {
+      t = 'TV cargando ' + (lastEv.detail || '');
+    } else if (e === 'autoplay-blocked') {
+      t = 'TV pide apretar · (Enter en el control)';
+    } else if (e === 'error' || e === 'hls-error') {
+      t = 'TV error: ' + (lastEv.detail || e);
+    } else {
+      t = 'TV: ' + e + (lastEv.detail ? ' ' + lastEv.detail : '') + fmtTime(lastEv.time);
+    }
+    if (e !== 'online' && e !== 'offline' && lastAt) t += ' · ' + hms(lastAt);
+    $('st').textContent = t;
+  }
+
+  function connectMqtt() {
+    var url = brokers[brokerIdx % brokers.length];
+    var self = mqtt.connect(url, {
+      clientId: 'nbx-snd-' + Math.random().toString(16).slice(2, 10),
+      keepalive: 30,
+      clean: true,
+      reconnectPeriod: 4000,
+      connectTimeout: 8000
+    });
+    client = self;
+    var opened = false;
+    var sw = setTimeout(function () {
+      if (!opened && client === self) { try { self.end(true); } catch (e) {} brokerIdx++; connectMqtt(); }
+    }, 10000);
+    self.on('connect', function () {
+      if (client !== self) return;
+      opened = true;
+      clearTimeout(sw);
+      self.subscribe(EV, { qos: 0 });
+      render();
+    });
+    self.on('message', function (topic, payload) {
+      if (client !== self || topic !== EV) return;
+      var d;
+      try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      lastEv = d;
+      lastAt = new Date();
+      render();
+    });
+    self.on('close', function () { if (client === self) $('st').textContent = opened ? 'reconectando...' : 'conectando al relay...'; });
+    self.on('error', function () {});
+  }
+
+  function pub(obj) {
+    if (!client || !client.connected) { say('Todavia conectando al relay, reintenta en un segundo'); return; }
+    client.publish(CMD, JSON.stringify(obj), { qos: 0 });
+  }
+
+  $('cast').onclick = function () {
+    var url = $('url').value.trim(); if (!url) { say('Pega un link'); return; }
+    pub({ cmd: 'play', url: url, title: $('title').value.trim() });
+    say('Link enviado a la TV');
+  };
+  $('pause').onclick = function () { pub({ cmd: 'pause' }); say('Pausa enviada'); };
+  $('resume').onclick = function () { pub({ cmd: 'resume' }); say('Reanudar enviado'); };
+  $('stop').onclick = function () { pub({ cmd: 'stop' }); say('Parar enviado'); };
+
+  connectMqtt();
+})();
+</script>
+</body>
+</html>

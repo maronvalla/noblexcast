@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>NoblexCast</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #fff; overflow: hidden; font-family: Arial, Helvetica, sans-serif; }
+  #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; }
+  #idle { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: #0b0f1a; }
+  #idle h1 { margin: 0 0 8px 0; font-size: 54px; letter-spacing: 2px; color: #7fd1ff; }
+  #idle p { margin: 4px 0; font-size: 24px; color: #cfd8e3; }
+  #idle .hint { font-size: 18px; color: #8899aa; }
+  #title { position: absolute; top: 16px; left: 24px; right: 24px; font-size: 26px; text-shadow: 0 2px 4px #000; display: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #bar { position: absolute; bottom: 14px; left: 24px; right: 24px; font-size: 18px; color: #cfd8e3; text-shadow: 0 2px 4px #000; display: flex; justify-content: space-between; }
+  #bigplay { position: absolute; top: 50%; left: 50%; margin: -70px 0 0 -140px; width: 280px; height: 140px; font-size: 30px; border-radius: 16px; background: rgba(20, 30, 50, 0.85); color: #fff; border: 3px solid #7fd1ff; display: none; cursor: pointer; }
+  #bigplay:focus { background: #1b4f7a; outline: none; }
+  #conn { color: #6f6; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline></video>
+<div id="idle">
+  <h1>NoblexCast</h1>
+  <p>Listo para recibir links</p>
+  <p class="hint">Casteá desde el celular o la PC · estado: <span id="conn">conectando...</span></p>
+</div>
+<div id="title"></div>
+<div id="bar"><span id="state">en espera</span><span id="time"></span></div>
+<button id="bigplay">▶ Reproducir</button>
+<script src="hls.min.js"></script>
+<script src="mqtt.min.js"></script>
+<script src="config.js"></script>
+<script>
+(function () {
+  var BASE = 'noblexcast/' + NBX.key;
+  var CMD = BASE + '/cmd';
+  var EV = BASE + '/ev';
+  var brokers = NBX.brokers;
+  var brokerIdx = 0;
+  var client = null;
+
+  var video = document.getElementById('video');
+  var hls = null;
+  var connEl = document.getElementById('conn');
+  var idleEl = document.getElementById('idle');
+  var titleEl = document.getElementById('title');
+  var stateEl = document.getElementById('state');
+  var timeEl = document.getElementById('time');
+  var bigPlay = document.getElementById('bigplay');
+
+  function ev(name, detail) {
+    if (!client || !client.connected) return;
+    var payload = JSON.stringify({
+      event: name,
+      detail: detail === undefined ? '' : String(detail),
+      time: video.currentTime || 0,
+      duration: isFinite(video.duration) ? video.duration : 0,
+      at: Date.now()
+    });
+    client.publish(EV, payload, { qos: 0, retain: true });
+  }
+  function fmt(s) {
+    if (!isFinite(s)) return '--:--';
+    s = Math.floor(s);
+    var m = Math.floor(s / 60), r = s % 60;
+    return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function showBigPlay(show) { bigPlay.style.display = show ? 'block' : 'none'; if (show) { try { bigPlay.focus(); } catch (e) {} } }
+
+  function stopAll() {
+    if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+    try { video.pause(); } catch (e) {}
+    video.removeAttribute('src');
+    try { video.load(); } catch (e) {}
+    idleEl.style.display = 'flex';
+    titleEl.style.display = 'none';
+    showBigPlay(false);
+    stateEl.textContent = 'en espera';
+    timeEl.textContent = '';
+  }
+
+  function tryPlay() {
+    var p;
+    try { p = video.play(); } catch (e) { showBigPlay(true); return; }
+    if (p && p.then) {
+      p.then(function () { showBigPlay(false); })
+       .catch(function () { showBigPlay(true); ev('autoplay-blocked'); });
+    }
+  }
+
+  function playLink(url, title) {
+    stopAll();
+    titleEl.textContent = title || '';
+    titleEl.style.display = title ? 'block' : 'none';
+    idleEl.style.display = 'none';
+    stateEl.textContent = 'cargando...';
+    ev('load', url);
+    if (/\.m3u8(\?|$)/i.test(url)) {
+      if (window.Hls && Hls.isSupported()) {
+        hls = new Hls({ maxBufferLength: 10, maxMaxBufferLength: 14, maxBufferSize: 12 * 1024 * 1024, backBufferLength: 10 });
+        hls.on(Hls.Events.ERROR, function (e, d) {
+          ev('hls-error', d.type + ':' + d.details + ':' + (d.response ? d.response.code : ''));
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, function (e, d) {
+          var levels = (d && d.levels) || [];
+          var best = 0, bestScore = -1, i, h, score;
+          for (i = 0; i < levels.length; i++) {
+            h = levels[i].height || 0;
+            score = h <= 720 ? h : h - 10000;
+            if (score > bestScore) { bestScore = score; best = i; }
+          }
+          if (levels.length) {
+            ev('levels', levels.length + ' pick ' + (levels[best].height || '?') + 'p ' + (levels[best].bitrate || ''));
+            hls.currentLevel = best;
+          }
+          tryPlay();
+        });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+      } else {
+        ev('hls-unsupported', '');
+        stateEl.textContent = 'HLS no soportado';
+      }
+    } else {
+      video.src = url;
+      tryPlay();
+    }
+  }
+
+  video.addEventListener('playing', function () { stateEl.textContent = 'reproduciendo'; showBigPlay(false); ev('playing'); });
+  video.addEventListener('pause', function () {
+    if (!video.ended && video.currentTime > 0) { showBigPlay(true); ev('paused'); }
+  });
+  video.addEventListener('waiting', function () { stateEl.textContent = 'cargando...'; });
+  video.addEventListener('canplay', function () { ev('canplay'); });
+  video.addEventListener('loadedmetadata', function () { ev('metadata', Math.round(video.duration || 0) + 's'); });
+  video.addEventListener('ended', function () { ev('ended'); stateEl.textContent = 'terminó'; showBigPlay(true); });
+  video.addEventListener('error', function () {
+    var c = video.error ? video.error.code : 0;
+    var m = video.error ? video.error.message : '';
+    stateEl.textContent = 'error ' + c;
+    ev('error', c + ' ' + m);
+  });
+  video.addEventListener('timeupdate', function () {
+    if (video.currentTime > 0 || video.duration) timeEl.textContent = fmt(video.currentTime) + ' / ' + fmt(video.duration);
+  });
+
+  setInterval(function () {
+    if (!video.paused && !video.ended && video.currentTime > 0) ev('progress', Math.round(video.currentTime));
+  }, 10000);
+
+  bigPlay.addEventListener('click', function () {
+    if (video.currentTime > 0 || video.src) tryPlay();
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode;
+    if (k === 13 || k === 179) { e.preventDefault(); if (video.paused) tryPlay(); else video.pause(); }
+    else if (k === 37) { try { video.currentTime = Math.max(0, video.currentTime - 10); } catch (x) {} }
+    else if (k === 39) { try { video.currentTime = video.currentTime + 10; } catch (x) {} }
+    else if (k === 415) { tryPlay(); }
+    else if (k === 19) { video.pause(); }
+  });
+
+  function handle(d) {
+    var cmd = d.cmd || '';
+    if (cmd === 'play') playLink(d.url, d.title);
+    else if (cmd === 'pause') { try { video.pause(); } catch (e) {} }
+    else if (cmd === 'resume') tryPlay();
+    else if (cmd === 'stop') { stopAll(); ev('stopped'); }
+    else if (cmd === 'seek') { try { video.currentTime = Math.max(0, video.currentTime + (d.offset || 0)); } catch (e) {} }
+  }
+
+  function connectMqtt() {
+    connEl.textContent = 'conectando...';
+    var url = brokers[brokerIdx % brokers.length];
+    var self = mqtt.connect(url, {
+      clientId: 'nbx-tv-' + Math.random().toString(16).slice(2, 10),
+      keepalive: 30,
+      clean: true,
+      reconnectPeriod: 4000,
+      connectTimeout: 8000,
+      will: { topic: EV, payload: JSON.stringify({ event: 'offline', at: Date.now() }), qos: 0, retain: true }
+    });
+    client = self;
+    var opened = false;
+    var sw = setTimeout(function () {
+      if (!opened && client === self) { try { self.end(true); } catch (e) {} brokerIdx++; connectMqtt(); }
+    }, 10000);
+    self.on('connect', function () {
+      if (client !== self) return;
+      opened = true;
+      clearTimeout(sw);
+      connEl.textContent = 'conectado';
+      self.subscribe(CMD, { qos: 0 });
+      self.publish(EV, JSON.stringify({ event: 'online', detail: url, at: Date.now(), ua: navigator.userAgent }), { qos: 0, retain: true });
+    });
+    self.on('message', function (topic, payload) {
+      if (client !== self || topic !== CMD) return;
+      var d;
+      try { d = JSON.parse(payload.toString()); } catch (e) { return; }
+      handle(d);
+    });
+    self.on('close', function () { if (client === self) connEl.textContent = opened ? 'reconectando...' : 'conectando...'; });
+    self.on('error', function () {});
+  }
+  connectMqtt();
+})();
+</script>
+</body>
+</html>
