@@ -97,7 +97,12 @@
     ev('load', url);
     if (/\.m3u8(\?|$)/i.test(url)) {
       if (window.Hls && Hls.isSupported()) {
-        hls = new Hls({ maxBufferLength: 10, maxMaxBufferLength: 14, maxBufferSize: 12 * 1024 * 1024, backBufferLength: 10 });
+        var tk = (url.match(/[?&]token=([^&#]+)/) || [])[1] || '';
+        hls = new Hls({ maxBufferLength: 10, maxMaxBufferLength: 14, maxBufferSize: 12 * 1024 * 1024, backBufferLength: 10,
+          xhrSetup: function (xhr, u) {
+            if (tk && u.indexOf('token=') < 0) u += (u.indexOf('?') > 0 ? '&' : '?') + 'token=' + tk;
+            xhr.open('GET', u, true);
+          } });
         hls.on(Hls.Events.ERROR, function (e, d) {
           ev('hls-error', d.type + ':' + d.details + ':' + (d.response ? d.response.code : ''));
         });
